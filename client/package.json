@@ -4,12 +4,16 @@
   "private": true,
   "dependencies": {
     "codemirror": "^5.65.16",
+    "lib0": "^0.2.119",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
     "react-hot-toast": "^2.6.0",
     "react-router-dom": "^7.18.1",
     "react-scripts": "5.0.1",
-    "socket.io-client": "^4.8.3"
+    "socket.io-client": "^4.8.3",
+    "y-codemirror": "^3.0.1",
+    "y-codemirror.next": "^0.3.6",
+    "yjs": "^13.6.33"
   },
   "scripts": {
     "start": "react-scripts start",

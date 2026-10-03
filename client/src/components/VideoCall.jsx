@@ -6,7 +6,6 @@ const VideoElement = ({ stream, isLocal }) => {
     useEffect(() => {
         if (videoRef.current && stream) {
             videoRef.current.srcObject = stream;
-            //<img src="abc.jpg"> yaha jesse src hota he video  ke liye srcObject  hoota  he 
             videoRef.current.play().catch(() => {});
         }
     }, [stream]);
@@ -16,22 +15,12 @@ const VideoElement = ({ stream, isLocal }) => {
             ref={videoRef}
             autoPlay
             playsInline
-            muted={isLocal} //Mute your own video.
+            muted={isLocal}
             className={`videoStream ${isLocal ? 'videoStream--local' : ''}`}
         />
     );
 };
 
-// SVG Icons
-// SVG stands for Scalable Vector Graphics.
-
-// Unlike PNG or JPG images, an SVG is not made of pixels. It is made using mathematical shapes like:
-
-// Lines
-// Circles
-// Rectangles
-// Curves
-// Polygons
 const MicIcon = () => (
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
         <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
@@ -65,8 +54,6 @@ const CamOffIcon = () => (
     </svg>
 );
 
-
-
 const EndCallIcon = () => (
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
         <path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91" />
@@ -99,18 +86,7 @@ const VideoCall = ({
         if (e.target.closest('.videoControls') || e.target.closest('.videoGrid')) return;
         e.preventDefault();
         const rect = panelRef.current.getBoundingClientRect();
-//         getBoundingClientRect() returns
-//         {
-//  left:100,
-//  top:50,
-//  width:300,
-//  height:200,
-//  right:400,
-//  bottom:250
-// }
-// It tells you exactly where the panel is on the screen.
         dragOffsetRef.current = { x: e.clientX - rect.left, y: e.clientY - rect.top };
-        // We store this offset because when you move the mouse later, we want that same point under your cursor.
         setIsDragging(true);
     }, []);
 
@@ -126,10 +102,6 @@ const VideoCall = ({
         const handleMouseUp = () => {
             setIsDragging(false);
         };
-// document.addEventListener() is used because dragging is a global interaction,
-//  not something that should stop the instant the cursor leaves the panel. 
-//  By listening on the entire document, your drag remains smooth and reliable until the mouse button is released.
-// if we use div then we moves the pointer so fast that mouse leaeves the panel and stops moving the panel but document handle whole web page 
         document.addEventListener('mousemove', handleMouseMove);
         document.addEventListener('mouseup', handleMouseUp);
         return () => {

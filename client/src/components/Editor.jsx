@@ -12,16 +12,25 @@ import 'codemirror/mode/ruby/ruby';
 import 'codemirror/mode/shell/shell';
 import 'codemirror/addon/edit/closetag';
 import 'codemirror/addon/edit/closebrackets';
-import ACTIONS from '../Actions';
+import 'codemirror/addon/selection/active-line';
+import 'codemirror/addon/edit/matchbrackets';
+import * as Y from 'yjs';
+import { SocketIOProvider } from '../crdt/SocketIOProvider';
+import { CodemirrorBinding } from '../crdt/CodemirrorBinding';
 import { DEFAULT_LANGUAGE } from '../languages';
+import { BookIcon, BugIcon, WandIcon, XIcon } from './Icons';
 
 const Editor = ({ socket, roomId, activeFileId, initialCode, onCodeChange, language, onAIExplain, onAIBugfix, onAISuggest }) => {
     const editorRef = useRef(null);
     const socketRef = useRef(socket);
     const onCodeChangeRef = useRef(onCodeChange);
-    const isRemoteChange = useRef(false);
     const activeFileIdRef = useRef(activeFileId);
     const editorWrapperRef = useRef(null);
+
+    // CRDT refs — one Y.Doc + provider + binding per active file
+    const ydocRef = useRef(null);
+    const providerRef = useRef(null);
+    const bindingRef = useRef(null);
 
     // Context menu state
     const [contextMenu, setContextMenu] = useState(null);
@@ -38,6 +47,7 @@ const Editor = ({ socket, roomId, activeFileId, initialCode, onCodeChange, langu
         activeFileIdRef.current = activeFileId;
     }, [activeFileId]);
 
+    // ── Initialize CodeMirror (once) ──────────────────────────────────
     useEffect(() => {
         editorRef.current = Codemirror.fromTextArea(
             document.getElementById('realtimeEditor'),
@@ -47,72 +57,95 @@ const Editor = ({ socket, roomId, activeFileId, initialCode, onCodeChange, langu
                 autoCloseTags: true,
                 autoCloseBrackets: true,
                 lineNumbers: true,
+                styleActiveLine: true,
+                matchBrackets: true,
             }
         );
 
-        editorRef.current.setValue(initialCode || '');
-// Ye CodeMirror ka internal event handler hai.
-
+        // Fire onCodeChange for local state tracking (codeRef in EditorPage)
         editorRef.current.on('change', (instance, changes) => {
-            const { origin } = changes;
             const code = instance.getValue();
-
             onCodeChangeRef.current(code);
-// Only emit to server if change was typed by human (origin !== 'setValue' and not a remote update)
-            if (origin !== 'setValue' && !isRemoteChange.current && socketRef.current && activeFileIdRef.current) {
-                socketRef.current.emit(ACTIONS.CODE_CHANGE, {
-                    roomId,
-                    fileId: activeFileIdRef.current,
-                    code,
-                });
-            }
         });
 
         return () => {
+            // Clean up CRDT on unmount
+            if (bindingRef.current) bindingRef.current.destroy();
+            if (providerRef.current) providerRef.current.destroy();
+            if (ydocRef.current) ydocRef.current.destroy();
+
             editorRef.current?.toTextArea();
             editorRef.current = null;
         };
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []); // Run only once
 
+    // ── Set up CRDT binding when activeFileId or socket changes ────────
     useEffect(() => {
-        if (editorRef.current && initialCode !== editorRef.current.getValue()) {
-            isRemoteChange.current = true;
-            editorRef.current.setValue(initialCode || '');
-            isRemoteChange.current = false;
-        }
-    }, [activeFileId, initialCode]);
+        if (!editorRef.current || !socket || !activeFileId) return;
 
+        // Tear down previous CRDT binding for the old file
+        if (bindingRef.current) {
+            bindingRef.current.destroy();
+            bindingRef.current = null;
+        }
+        if (providerRef.current) {
+            providerRef.current.destroy();
+            providerRef.current = null;
+        }
+        if (ydocRef.current) {
+            ydocRef.current.destroy();
+            ydocRef.current = null;
+        }
+
+        // Create a fresh Y.Doc for this file
+        const ydoc = new Y.Doc();
+        const ytext = ydoc.getText('codemirror');
+
+        // Pre-populate with initialCode so the user sees content immediately
+        // (before the server sync arrives). The Yjs merge will reconcile.
+        if (initialCode) {
+            ydoc.transact(() => {
+                ytext.insert(0, initialCode);
+            });
+        }
+
+        // Set editor content to match
+        editorRef.current.setValue(initialCode || '');
+
+        // Create the Socket.IO provider — handles sync with server
+        const provider = new SocketIOProvider(socket, roomId, activeFileId, ydoc);
+
+        // Create the CodeMirror ↔ Yjs binding — replaces raw setValue()
+        const binding = new CodemirrorBinding(ytext, editorRef.current, {
+            provider,
+        });
+
+        ydocRef.current = ydoc;
+        providerRef.current = provider;
+        bindingRef.current = binding;
+
+        return () => {
+            binding.destroy();
+            provider.destroy();
+            ydoc.destroy();
+
+            if (bindingRef.current === binding) bindingRef.current = null;
+            if (providerRef.current === provider) providerRef.current = null;
+            if (ydocRef.current === ydoc) ydocRef.current = null;
+        };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [activeFileId, socket]);
+
+    // ── Language mode changes ──────────────────────────────────────────
     useEffect(() => {
         if (editorRef.current) {
             editorRef.current.setOption('mode', getModeFromLanguage(language));
         }
     }, [language]);
 
-    useEffect(() => {
-        if (!socket) return undefined;
-
-        const handleCodeChange = ({ fileId, code }) => {
-            if (code === null || code === undefined || !editorRef.current) return;
-            if (fileId !== activeFileIdRef.current) return;
-
-            isRemoteChange.current = true;
-            const cursor = editorRef.current.getCursor();
-            editorRef.current.setValue(code);
-            editorRef.current.setCursor(cursor);
-            isRemoteChange.current = false;
-        };
-
-        socket.on(ACTIONS.CODE_CHANGE, handleCodeChange);
-
-        return () => {
-            socket.off(ACTIONS.CODE_CHANGE, handleCodeChange);
-        };
-    }, [socket]);
-
-    // Context menu handlers
+    // ── Context menu handlers ─────────────────────────────────────────
     const handleContextMenu = useCallback((e) => {
-        // Only intercept right-click on the CodeMirror editor area
         const cmEl = editorWrapperRef.current?.querySelector('.CodeMirror');
         if (!cmEl || !cmEl.contains(e.target)) return;
 
@@ -181,31 +214,32 @@ const Editor = ({ socket, roomId, activeFileId, initialCode, onCodeChange, langu
                     }}
                 >
                     <div className="editorContextMenu__header">
-                        <span>✨ AI Actions</span>
+                        <span>AI actions</span>
                     </div>
                     <button onClick={() => handleAIAction('explain')}>
-                        <span className="editorContextMenu__icon">📖</span>
-                        {contextMenu.hasSelection ? 'Explain Selection' : 'Explain Code'}
+                        <span className="editorContextMenu__icon"><BookIcon /></span>
+                        {contextMenu.hasSelection ? 'Explain selection' : 'Explain code'}
                     </button>
                     <button onClick={() => handleAIAction('bugfix')}>
-                        <span className="editorContextMenu__icon">🐛</span>
-                        {contextMenu.hasSelection ? 'Find Bugs in Selection' : 'Find Bugs'}
+                        <span className="editorContextMenu__icon"><BugIcon /></span>
+                        {contextMenu.hasSelection ? 'Find bugs in selection' : 'Find bugs'}
                     </button>
                     <button onClick={() => handleAIAction('suggest')}>
-                        <span className="editorContextMenu__icon">🔮</span>
-                        Suggest Completion
+                        <span className="editorContextMenu__icon"><WandIcon /></span>
+                        Suggest completion
                     </button>
                     <div className="editorContextMenu__divider" />
                     <button onClick={() => { closeContextMenu(); }}>
-                        <span className="editorContextMenu__icon">✕</span>
+                        <span className="editorContextMenu__icon"><XIcon /></span>
                         Cancel
+                        <span className="editorContextMenu__shortcut">Esc</span>
                     </button>
                 </div>
             )}
         </div>
     );
 };
-//mainly syntax highlighting aur language-specific parsing
+
 function getModeFromLanguage(lang) {
     switch (lang) {
         case 'bash':
@@ -237,101 +271,3 @@ function getModeFromLanguage(lang) {
 }
 
 export default Editor;
-
-// use State--
-// Component ke andar state (data) store karta hai.
-
-// Features
-// State remember karta hai.
-// Update hone par component re-render hota hai.
-
-// Why not normal variable?
-
-// let name = "";
-
-// Because normal variables re-render me reset ho jate hain. useState preserve karta hai.
-
-
-// useEffect
-// useEffect(() => {
-
-// }, []);
-// Purpose
-
-// Component render hone ke baad side effects chalata hai.
-
-// Side effects:
-
-// API call
-// Socket connection
-// Timer
-// Event listener
-// Runs
-// useEffect(() => {}, []);
-
-// ✅ Sirf first render par.
-
-// useEffect(() => {}, [roomId]);
-
-// ✅ First render + jab roomId change ho.
-
-// useEffect(() => {});
-
-// ✅ Har render par.
-
-// Cleanup
-// useEffect(() => {
-//     return () => {
-//         // cleanup
-//     };
-// }, []);
-
-// Unmount hone par execute hota hai.
-
-// Example
-
-// socket.disconnect();
-
-
-
-
-// 3. useRef
-// const editorRef = useRef(null);
-// Purpose
-
-// DOM element ya mutable value store karta hai.
-
-// Features
-// Value change hone par re-render nahi hota.
-// .current me value hoti hai.
-
-
-// useMemo -
-// caches a value (number, object, array, string — anything).
-//  Think of it as: "don't recalculate this unless these specific things changed."
-//  const memoizedValue = useMemo(() => computeExpensiveValue(a, b), [a, b]);
-
-
-// function makeFunction() {
-//     return () => console.log('hi');
-// }
-
-// const fn1 = makeFunction();
-// const fn2 = makeFunction();
-
-// console.log(fn1 === fn2); // false!
-
-// on re-render function reference sin memory changes everytime
-
-// so we have to make same refernce of a function until something was changes in fuction we uses useCallback();
-
-// const memoizedValue = useCallback(() => computeExpensiveValue(a, b), [a, b]);
-
-// By default, when a parent component re-renders, all its child components re-render too, even if their props didn't actually change. React gives us tools to prevent this unnecessary work.
-
-// React.memo wraps a component and skips re-rendering it if its props are the same as last time — it compares props using reference equality.
-
-// The catch is that non-primitive props — functions, objects, arrays — are recreated fresh on every render by default, so React.memo's comparison fails even when nothing meaningfully changed. useCallback and useMemo fix that: useCallback memoizes a function reference, useMemo memoizes a computed value or object, so they stay the same across renders as long as their dependencies don't change.
-
-// So in practice, React.memo and useCallback/useMemo work as a pair — React.memo does nothing useful unless the props it's checking are actually stable, and useCallback/useMemo don't help unless something downstream is actually checking reference equality, like React.memo or a useEffect dependency array."
-

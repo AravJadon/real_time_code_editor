@@ -1,10 +1,14 @@
 import React from 'react';
-// Display one row of the file tree and handle user interaction for that row.
-// Show 📁
-// Show "src"
-// If clicked → expand/collapse
-// Show +📄
-// Show +📁
+import {
+    ChevronRightIcon,
+    FileIcon,
+    FolderIcon,
+    FolderOpenIcon,
+    FilePlusIcon,
+    FolderPlusIcon,
+    StarIcon,
+} from './Icons';
+
 const FileTreeItem = ({
     file,
     depth = 0,
@@ -31,8 +35,7 @@ const FileTreeItem = ({
             className={`fileTreeItem ${isActive ? 'fileTreeItem--active' : ''} ${
                 isFolder ? 'fileTreeItem--folder' : ''
             }`}
-            // as the depth grows we increase left padding 
-            style={{ paddingLeft: `${depth * 16 + 10}px` }}
+            style={{ paddingLeft: `${depth * 12 + 6}px` }}
             onClick={() => {
                 if (isFolder) {
                     onToggleExpand(file._id);
@@ -40,16 +43,20 @@ const FileTreeItem = ({
                     onSelect(file._id);
                 }
             }}
-            // onContextMenu is React event for right click 
             onContextMenu={handleContextMenu}
         >
+            <span
+                className={`fileTreeItemChevron ${isFolder && isExpanded ? 'fileTreeItemChevron--open' : ''}`}
+            >
+                {isFolder && <ChevronRightIcon />}
+            </span>
             <span className="fileTreeItemIcon">
-                {isFolder ? (isExpanded ? '📂' : '📁') : '📄'}
+                {isFolder ? (isExpanded ? <FolderOpenIcon /> : <FolderIcon />) : <FileIcon />}
             </span>
             <span className="fileTreeItemName">{file.name}</span>
             {isMain && !isFolder && (
                 <span className="fileTreeMainStar" title="Main File">
-                    ⭐
+                    <StarIcon />
                 </span>
             )}
             {isFolder && (
@@ -64,7 +71,7 @@ const FileTreeItem = ({
                             onCreateFile(file._id);
                         }}
                     >
-                        +📄
+                        <FilePlusIcon />
                     </button>
                     <button
                         className="fileTreeItemActionBtn"
@@ -74,7 +81,7 @@ const FileTreeItem = ({
                             onCreateFolder(file._id);
                         }}
                     >
-                        +📁
+                        <FolderPlusIcon />
                     </button>
                 </span>
             )}

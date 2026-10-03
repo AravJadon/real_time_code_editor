@@ -1,6 +1,7 @@
 const ACTIONS = require('../Actions');
 const fileService = require('../services/fileService');
 const vectorStore = require('../services/vectorStoreService');
+const { registerYjsSocketHandlers, getOrCreateDoc, destroyDoc } = require('./yjsHandler');
 
 const userSocketMap = {};
 const callParticipantsByRoom = new Map();
@@ -13,6 +14,50 @@ function toFileId(value) {
 function registerSocketHandlers(io) {
     io.on('connection', (socket) => {
         console.log('socket connected', socket.id);
+
+        // ── Register Yjs CRDT handlers for this socket ──────────────
+        registerYjsSocketHandlers(io, socket, {
+            persistFn: async (fileId, code) => {
+                try {
+                    await fileService.updateFileCode(fileId, code);
+
+                    // Re-index for RAG after CRDT-driven changes
+                    vectorStore.indexFileDebounced(null, fileId, null, code, null, {
+                        resolveMeta: async () => {
+                            // We need the roomId — look it up from the file
+                            const rooms = Array.from(socket.rooms);
+                            const roomId = rooms.find(r => r !== socket.id);
+                            if (!roomId) return null;
+
+                            const files = await fileService.findFilesByRoom(roomId);
+                            const file = files.find((f) => toFileId(f._id) === fileId);
+                            if (!file) return null;
+
+                            const { buildPathMap } = require('../services/projectContextService');
+                            const filePath = buildPathMap(files).get(fileId);
+
+                            return { fileName: file.name, language: file.language, filePath };
+                        },
+                    });
+                } catch (err) {
+                    console.error('[yjs] persistFn error:', err.message);
+                }
+            },
+            getFileFn: async (fileId) => {
+                try {
+                    // Try to find the file across all rooms (fileId is globally unique)
+                    const rooms = Array.from(socket.rooms);
+                    const roomId = rooms.find(r => r !== socket.id);
+                    if (!roomId) return null;
+
+                    const files = await fileService.findFilesByRoom(roomId);
+                    return files.find((f) => toFileId(f._id) === fileId) || null;
+                } catch (err) {
+                    console.error('[yjs] getFileFn error:', err.message);
+                    return null;
+                }
+            },
+        });
 
         socket.on(ACTIONS.JOIN, async ({ roomId, username }) => {
             try {
@@ -114,6 +159,11 @@ function registerSocketHandlers(io) {
                 await fileService.deleteFileRecursive(fileId);
                 io.in(roomId).emit(ACTIONS.FILE_DELETE, { fileId, allDeletedIds });
 
+                // Clean up Yjs docs for deleted files
+                for (const deletedId of allDeletedIds) {
+                    destroyDoc(deletedId);
+                }
+
                 // Phase 3: Remove embeddings for deleted files
                 for (const deletedId of allDeletedIds) {
                     vectorStore.removeFileEmbeddings(roomId, deletedId).catch(() => {});
@@ -132,6 +182,9 @@ function registerSocketHandlers(io) {
             }
         });
 
+        // Legacy CODE_CHANGE handler — kept for backward compatibility.
+        // Used by: AI apply-fix, non-active file updates in EditorPage.
+        // Also syncs the Yjs doc if one exists for this file.
         socket.on(ACTIONS.CODE_CHANGE, async ({ roomId, fileId, code }) => {
             socket.in(roomId).emit(ACTIONS.CODE_CHANGE, { fileId, code });
 
@@ -139,6 +192,24 @@ function registerSocketHandlers(io) {
 
             try {
                 await fileService.updateFileCode(fileId, code);
+
+                // Sync the Yjs doc so CRDT-connected clients see the change.
+                // This handles the case where code comes from AI apply-fix
+                // or other non-CRDT sources.
+                try {
+                    const Y = require('yjs');
+                    const entry = getOrCreateDoc(fileId, code);
+                    const ytext = entry.doc.getText('codemirror');
+                    const currentContent = ytext.toString();
+                    if (currentContent !== code) {
+                        entry.doc.transact(() => {
+                            ytext.delete(0, ytext.length);
+                            ytext.insert(0, code);
+                        });
+                    }
+                } catch (_yjsErr) {
+                    // Non-critical — CRDT sync is best-effort for legacy path
+                }
 
                 // Phase 3: Debounced re-index for RAG. The file lookup runs inside
                 // the debounce so it happens once per pause, not once per keystroke.
